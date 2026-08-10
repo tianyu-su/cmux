@@ -2071,6 +2071,39 @@ final class MainWindowDragBehaviorTests: XCTestCase {
     }
 }
 
+@MainActor
+@Suite("Main window move suppression recovery", .serialized)
+struct MainWindowMoveSuppressionRecoveryTests {
+    @Test func missedMouseUpRestoresNativeWindowMovability() async throws {
+        let window = CmuxMainWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        defer {
+            _ = finishWindowMoveSuppressionSequence(window: window)
+            window.orderOut(nil)
+        }
+        configureCmuxMainWindowDragBehavior(window)
+
+        #expect(
+            beginWindowMoveSuppressionSequence(window: window, reason: .bonsplitPaneTabDrag)
+                == .bonsplitPaneTabDrag
+        )
+        #expect(!window.isMovable)
+
+        // Model the real failure: AppKit's menu tracking consumes the mouse-up,
+        // so CmuxMainWindow.sendEvent never receives the event that normally
+        // finishes the suppression sequence.
+        try await Task.sleep(for: .milliseconds(400))
+
+        #expect(window.isMovable)
+        #expect(!isWindowDragSuppressed(window: window))
+        #expect(activeWindowMoveSuppressionSequenceReason(window: window) == nil)
+    }
+}
+
 
 @Suite("Custom titlebar leading padding")
 struct CustomTitlebarLeadingPaddingTests {
