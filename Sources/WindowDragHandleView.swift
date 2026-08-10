@@ -242,10 +242,43 @@ private enum WindowDragHandleAssociatedObjectKeys {
 private final class WindowMoveSuppressionSequenceState: @unchecked Sendable {
     let reason: WindowMoveSuppressionReason
     let previousMovableState: Bool
+    private var missedMouseUpRecoveryWorkItem: DispatchWorkItem?
 
     init(reason: WindowMoveSuppressionReason, previousMovableState: Bool) {
         self.reason = reason
         self.previousMovableState = previousMovableState
+    }
+
+    deinit {
+        missedMouseUpRecoveryWorkItem?.cancel()
+    }
+
+    func startMissedMouseUpRecovery(window: NSWindow) {
+        scheduleMissedMouseUpRecovery(window: window)
+    }
+
+    func cancelMissedMouseUpRecovery() {
+        missedMouseUpRecoveryWorkItem?.cancel()
+        missedMouseUpRecoveryWorkItem = nil
+    }
+
+    private func scheduleMissedMouseUpRecovery(window: NSWindow) {
+        let workItem = DispatchWorkItem { [weak self, weak window] in
+            guard let self, let window,
+                  activeWindowMoveSuppressionSequenceState(window: window) === self else {
+                return
+            }
+            if CGEventSource.buttonState(.combinedSessionState, button: .left) {
+                self.scheduleMissedMouseUpRecovery(window: window)
+                return
+            }
+            _ = finishWindowMoveSuppressionSequence(window: window)
+        }
+        missedMouseUpRecoveryWorkItem = workItem
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + .milliseconds(50),
+            execute: workItem
+        )
     }
 }
 
@@ -297,7 +330,7 @@ func isWindowDragSuppressed(window: NSWindow?) -> Bool {
     windowDragSuppressionDepth(window: window) > 0
 }
 
-func activeWindowMoveSuppressionSequenceReason(window: NSWindow?) -> WindowMoveSuppressionReason? {
+private func activeWindowMoveSuppressionSequenceState(window: NSWindow?) -> WindowMoveSuppressionSequenceState? {
     guard let window,
           let state = objc_getAssociatedObject(
             window,
@@ -305,7 +338,11 @@ func activeWindowMoveSuppressionSequenceReason(window: NSWindow?) -> WindowMoveS
           ) as? WindowMoveSuppressionSequenceState else {
         return nil
     }
-    return state.reason
+    return state
+}
+
+func activeWindowMoveSuppressionSequenceReason(window: NSWindow?) -> WindowMoveSuppressionReason? {
+    activeWindowMoveSuppressionSequenceState(window: window)?.reason
 }
 
 @discardableResult
@@ -334,6 +371,7 @@ func beginWindowMoveSuppressionSequence(
         state,
         .OBJC_ASSOCIATION_RETAIN_NONATOMIC
     )
+    state.startMissedMouseUpRecovery(window: window)
     return reason
 }
 
@@ -356,6 +394,7 @@ func finishWindowMoveSuppressionSequence(window: NSWindow?) -> WindowMoveSuppres
         return nil
     }
 
+    state.cancelMissedMouseUpRecovery()
     objc_setAssociatedObject(
         window,
         WindowDragHandleAssociatedObjectKeys.moveSuppressionSequence,
